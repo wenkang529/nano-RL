@@ -1,0 +1,6 @@
+torch>=2.4
+transformers>=4.51
+safetensors>=0.4
+pyyaml>=6.0
+matplotlib>=3.8
+huggingface-hub>=0.23
