@@ -34,3 +34,18 @@
 2. **优势和 Loss 计算**：从头写一个损失函数
 3. **梯度更新和权重同步**：用梯度下降更新模型权重
 4. **多轮训练**：把自己的 Agent 训练出来
+
+## 快速开始
+
+```bash
+# 1) 安装依赖
+pip install -r requirements.txt
+
+# 2) 准备模型：把 Qwen3-0.6B 放到 models/Qwen3-0.6B（本地目录或软链接均可）
+#    大陆网络可用镜像下载：
+HF_ENDPOINT=https://hf-mirror.com \
+  huggingface-cli download Qwen/Qwen3-0.6B --local-dir models/Qwen3-0.6B
+
+# 3) 运行：选一张空闲卡，跑第一章的推理采样 demo
+CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml
+```
