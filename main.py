@@ -1,4 +1,4 @@
-"""Entry point: `python -m agentic_rl.cli --config configs/debug.yaml`.
+"""Entry point: `python main.py --config configs/debug.yaml`.
 
 Loads the model, samples G trajectories per prompt, then prints each response,
 its mean logprob and its loss mask so you can eyeball that decoding is clean.
