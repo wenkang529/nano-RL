@@ -1,4 +1,4 @@
-"""Entry point: `python main.py --config configs/debug.yaml`.
+"""Entry point: `python main.py --config configs/train.yaml`.
 
 Loads the model, samples G trajectories per prompt, then prints each response,
 its mean logprob and its loss mask so you can eyeball that decoding is clean.
@@ -18,7 +18,7 @@ from agentic_rl.rollout import rollout_batch
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="nano-rl part-1 demo")
-    parser.add_argument("--config", default="configs/debug.yaml")
+    parser.add_argument("--config", default="configs/train.yaml")
     parser.add_argument("--max-new-tokens", type=int, default=None)
     args = parser.parse_args(argv)
 
