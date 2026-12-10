@@ -41,11 +41,16 @@
 # 1) 安装依赖
 pip install -r requirements.txt
 
-# 2) 准备模型：把 Qwen3-0.6B 放到 models/Qwen3-0.6B（本地目录或软链接均可）
+# 2) 准备模型：放在仓库外层的共享目录 ../../models/Qwen3-0.6B（本地目录或软链接均可）
 #    大陆网络可用镜像下载：
 HF_ENDPOINT=https://hf-mirror.com \
-  huggingface-cli download Qwen/Qwen3-0.6B --local-dir models/Qwen3-0.6B
+  huggingface-cli download Qwen/Qwen3-0.6B --local-dir ../../models/Qwen3-0.6B
+#    或软链接已有权重：mkdir -p ../../models && ln -s /path/to/Qwen3-0.6B ../../models/Qwen3-0.6B
 
-# 3) 运行：选一张空闲卡，跑第一章的推理采样 demo
+# 3) 第一章：rollout 采样（只采样并打印轨迹，不训练）
+CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml --rollout
+
+# 4) 第二章：在线 RL 训练（reward → 优势 → loss → 反向传播 → 优化器更新）
+#    （单进程、在线、一个 mini-batch；--steps 可覆盖 config 里的步数）
 CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml
 ```

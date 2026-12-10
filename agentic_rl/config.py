@@ -36,17 +36,46 @@ class RolloutConfig:
 
 
 @dataclass
+class TaskConfig:
+    name: str = "countdown"
+    target: int = 24
+    num_numbers: int = 3
+    max_number: int = 9
+    # Optional hand-picked puzzles, each a list of integers. Empty means generate.
+    puzzles: list[list[int]] = field(default_factory=list)
+
+
+@dataclass
+class TrainConfig:
+    advantage_eps: float = 1e-6
+    max_seq_len: int = 4096
+    logits_chunk_tokens: int = 1024
+    # --- online training / optimizer (chapter 3) ---
+    lr: float = 1e-6
+    weight_decay: float = 0.0
+    grad_clip: float = 1.0
+    param_dtype: str = "float32"   # master weights precision for training
+    bf16_autocast: bool = True     # run the forward/backward under bf16 autocast
+    gradient_checkpointing: bool = True  # trade compute for activation memory
+    steps: int = 1                 # online mini-batches to run
+
+
+@dataclass
 class Config:
     seed: int = 42
     model: ModelConfig = field(default_factory=ModelConfig)
     sampling: SamplingConfig = field(default_factory=SamplingConfig)
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
+    task: TaskConfig = field(default_factory=TaskConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
 
 
 _SECTIONS = {
     "model": ModelConfig,
     "sampling": SamplingConfig,
     "rollout": RolloutConfig,
+    "task": TaskConfig,
+    "train": TrainConfig,
 }
 
 

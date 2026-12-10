@@ -1,26 +1,53 @@
-# nano-rl 配置文件：所有可调参数集中在这里，改完直接重跑 `python main.py`
-seed: 42                            # 全局随机种子；固定后采样结果可复现
+# nano-rl 唯一配置：三章共用同一份，各入口只读自己用得到的 section。
+#   python main.py        --config configs/train.yaml         # 第二/三章：reward → 优势 → loss → 更新
+#   python main.py        --config configs/train.yaml --rollout  # 第一章：rollout 采样
+seed: 42
 
 model:
-  name_or_path: models/Qwen3-0.6B   # 权重路径：本地目录即可离线加载；也可填 HF repo id（需联网）
-  dtype: bfloat16                   # 权重精度：bf16 省显存且 4090 原生支持，可选 float16 / float32
-  device: cuda                      # 运行设备：cuda 或 cpu
-  attn_implementation: sdpa         # 注意力实现：sdpa 用 PyTorch 融合内核，又快又省显存
+  name_or_path: ../../models/Qwen3-0.6B   # 仓库外层的共享权重（相对仓库根目录）；也可填本地目录或 HF repo id
+  dtype: bfloat16
+  device: cuda
+  attn_implementation: sdpa
 
 sampling:
-  max_new_tokens: 256               # 每条响应最多生成的 token 数（上限；遇到 EOS 会提前结束）
-  temperature: 0.7                  # 采样温度：越大越随机，越小越确定；0 等价于贪心
-  top_p: 0.95                       # nucleus 采样阈值：只保留累计概率 0.95 以内的候选；1.0 表示不截断
-  top_k: 20                         # 每步只在概率最高的 k 个 token 里采样；0 表示不限制
-  greedy: false                     # true 时忽略 temperature / top-k / top-p，直接取概率最大的 token
+  max_new_tokens: 200               # 单条响应上限
+  temperature: 0.7                  # 训练采样必须 > 0，组内才有方差
+  top_p: 1.0                        # GRPO 需要完整分布：关闭 nucleus
+  top_k: 0                          # GRPO 需要完整分布：关闭 top-k
+  greedy: false
 
 rollout:
-  group_size: 2                     # 每道题采样几条轨迹（GRPO 的组大小）
-  enable_thinking: false            # Qwen3 是否输出思考过程；关闭后响应更短、更省 token
-  include_eos_in_loss: true         # 结尾的 EOS 是否计入 loss_mask
-  max_prompt_length: 2048           # prompt 的最大长度，超过则截断
-  prompts:                          # 用于 demo 的题目列表（可自由增删）
+  group_size: 8                     # 每组采样条数（第二章/第三章用它算优势）
+  enable_thinking: false
+  include_eos_in_loss: true
+  max_prompt_length: 2048
+  prompts:                          # 仅 --rollout（第一章）用；训练模式改用下面的 task.puzzles
     - "What is 17 * 24? Answer with the number only."
     - "What is (12 + 9) * 3? Answer with the number only."
     - "I have 5 apples, eat 2, then buy 3 more. How many apples do I have now?"
     - "Which is larger: 2**10 or 10**3? Answer with the larger expression only."
+
+task:                               # 第二章/第三章：countdown 任务
+  name: countdown
+  target: 24
+  num_numbers: 3
+  max_number: 9
+  puzzles:                          # 固定题，保证演示可复现
+    - [9, 3, 2]                     # (9 + 3) * 2
+    - [7, 5, 2]                     # (5 + 7) * 2
+    - [6, 9, 2]                     # 6 + 9 * 2
+    - [6, 6, 2]                     # (6 + 6) * 2
+    - [6, 6, 3]                     # 6 + 6 * 3
+    - [4, 8, 8]                     # 4 * 8 - 8
+
+train:                              # 第二章/第三章
+  advantage_eps: 1.0e-6
+  max_seq_len: 4096
+  logits_chunk_tokens: 1024
+  lr: 1.0e-6                        # AdamW 学习率；1e-5 会让 0.6B 一步就崩，1e-6 稳定
+  weight_decay: 0.0
+  grad_clip: 1.0
+  param_dtype: float32              # fp32 主权重，更新才不会被 bf16 抹掉
+  bf16_autocast: true               # 前向/反向走 bf16 autocast，省显存
+  gradient_checkpointing: true      # 反向重算激活，省显存
+  steps: 1                          # 在线跑几个 mini-batch

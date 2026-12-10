@@ -32,8 +32,8 @@
 
 ## 系列共四章
 1. **推理采样**：手写一个能跑的推理循环
-2. **优势和 Loss 计算**：从头写一个损失函数
-3. **梯度更新和权重同步**：用梯度下降更新模型权重
+2. **优势和梯度更新**：从头写一个损失函数
+3. **权重同步**：用梯度下降更新模型权重
 4. **多轮训练**：把自己的 Agent 训练出来
 
 在这之后还会再出一期效率系列优化，这一期只是让模型训练跑起来，但怎么让模型训练跑的更快，跑的更稳，这都是下一期要解决的问题。
@@ -90,7 +90,7 @@ configs/train.yaml
 
 ```
 nano-rl/
-├── main.py              # 入口：加载模型、批量 rollout、打印轨迹
+├── main.py              # 入口：--rollout 加载模型、批量 rollout、打印轨迹（默认训练）
 ├── configs/train.yaml   # 全部可调参数（每项都有注释）
 ├── requirements.txt     # torch / transformers / safetensors / pyyaml
 └── agentic_rl/
@@ -199,7 +199,7 @@ rollout:
   enable_thinking: false            # Qwen3 是否输出思考过程；关闭后响应更短、更省 token
   include_eos_in_loss: true         # 结尾的 EOS 是否计入 loss_mask
   max_prompt_length: 2048           # prompt 的最大长度，超过则截断
-  prompts:                          # 用于 demo 的题目列表（可自由增删）
+  prompts:                          # 用于 rollout 的题目列表（可自由增删）
     - "What is 17 * 24? Answer with the number only."
     - "What is (12 + 9) * 3? Answer with the number only."
     - "I have 5 apples, eat 2, then buy 3 more. How many apples do I have now?"
@@ -234,7 +234,7 @@ def _render(tokenizer, messages, enable_thinking):
     )
 ```
 
-`encode_chat` 处理单条对话，`encode_batch` 处理多条并 `padding=True` 批量补齐。两处都设了 `add_special_tokens=False`，这点很关键：special token 已经由 chat template 写进文本了，再让 tokenizer 加一次会重复。
+`encode_batch` 处理多条对话，用 `padding=True` 批量补齐，并设了 `add_special_tokens=False`，这点很关键：special token 已经由 chat template 写进文本了，再让 tokenizer 加一次会重复。
 
 ### 3. 模型加载：精度、设备与冻结
 
@@ -358,7 +358,7 @@ HF_ENDPOINT=https://hf-mirror.com \
 
 # 找一张空闲卡再跑（多卡机器务必别用别人的卡）
 nvidia-smi --query-gpu=index,memory.used,utilization.gpu --format=csv
-CUDA_VISIBLE_DEVICES=2 python main.py --config configs/train.yaml
+CUDA_VISIBLE_DEVICES=2 python main.py --config configs/train.yaml --rollout
 ```
 
 预期输出（节选，机器不同数字会变）：
@@ -367,8 +367,8 @@ CUDA_VISIBLE_DEVICES=2 python main.py --config configs/train.yaml
 torch 2.9.1+cu128 | cuda available: True
 device: NVIDIA GeForce RTX 4090
 parameters: 751.6M
-8 trajectories | 238 tokens | 2.44s | 97.7 tok/s
-peak memory: 1.58 GB
+32 trajectories | 1131 tokens | 3.34s | 338.9 tok/s
+peak memory: 1.95 GB
 ========================================================================
 traj 0 | prompt 0 sample 0 | eos | mean logp -0.143
 response: '17 * 24 = 408.'
@@ -382,7 +382,7 @@ loss mask: 1111111111111111111111111111111
 怎么读这份输出：
 
 - `parameters: 751.6M`：这是 Qwen3-0.6B 的实际参数量。
-- `8 trajectories | 238 tokens`：4 道题 × `group_size=2`，一共 8 条轨迹、238 个响应 token。
+- `32 trajectories | 1131 tokens`：轨迹数 = 题目数 × `group_size`（`configs/train.yaml` 里 4 × 8 = 32），1131 是响应 token 总数。
 - `tok/s`、`peak memory`：生成速度与峰值显存，用来判断你的机器够不够快、显存够不够。
 - 每条 `traj` 的字段：`prompt` / `sample` 是组内编号，`eos` 表示自然结束（而非撞到 `max_new_tokens`），`mean logp` 是响应 token 的平均对数概率。
 - `loss mask`：和响应 token 一一对应的 0/1 串，`1` 表示这个 token 参与后续训练。响应文本是否自然、有没有乱码，也在这里一眼可见。
@@ -414,7 +414,7 @@ Process 2046350 has 16.96 GiB memory in use. ...
 
 ## 验收标准
 
-- 一条命令：`python main.py --config configs/train.yaml`
+- 一条命令：`python main.py --config configs/train.yaml --rollout`
 - 输出：每条轨迹的 `prompt / response / logprob / loss mask`，外加 tok/s 与峰值显存
 - 文本正常、无乱码，`loss mask` 长度与响应 token 数对齐
 - 代码只依赖 `torch + transformers + safetensors + pyyaml`，不依赖 vLLM / Ray / Megatron

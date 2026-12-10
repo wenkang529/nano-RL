@@ -53,23 +53,6 @@ def _render(tokenizer: AutoTokenizer, messages: list[dict], enable_thinking: boo
     )
 
 
-def encode_chat(
-    messages: list[dict],
-    tokenizer: AutoTokenizer,
-    max_length: int | None = None,
-    enable_thinking: bool = False,
-) -> tuple[dict, str]:
-    text = _render(tokenizer, messages, enable_thinking)
-    encoded = tokenizer(
-        text,
-        add_special_tokens=False,
-        truncation=max_length is not None,
-        max_length=max_length,
-        return_tensors="pt",
-    )
-    return dict(encoded), text
-
-
 def encode_batch(
     batch_messages: list[list[dict]],
     tokenizer: AutoTokenizer,
