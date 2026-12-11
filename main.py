@@ -3,14 +3,17 @@
     python main.py --config configs/train.yaml            # 第二/三章：在线 RL 训练
     python main.py --config configs/train.yaml --rollout  # 第一章：rollout 采样并打印
 
-Training is one process, one model: each step rolls out a fresh mini-batch with
-the current weights, scores it with the verifiable reward, turns rewards into
+Training is two processes (chapter 3): the trainer keeps fp32 master weights,
+grads and the AdamW state; a spawned rollout worker holds its own bf16 inference
+copy. Each step the trainer asks the worker to roll out at the current weight
+version, scores the trajectories with the verifiable reward, turns rewards into
 GRPO group advantages, forms the advantage-weighted policy loss, back-props,
-takes one AdamW step. With ``--rollout`` it only runs a batched rollout and
-prints the trajectories, without training.
+takes one AdamW step, then packs the new fp32 weights into a shared-memory buffer
+(in the inference dtype) so the worker can adopt them. With ``--rollout`` it
+only runs a batched rollout and prints the trajectories, without training.
 
-Rollout lives in ``agentic_rl/rollout.py``; this file only wires model + task +
-grpo together and runs the loop (``OnlineTrainer.step``).
+Rollout lives in ``agentic_rl/rollout.py``; the worker process in
+``agentic_rl/worker.py``; weight transfer in ``agentic_rl/weight_sync.py``.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import argparse
 import contextlib
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import torch
 from torch.nn.utils import clip_grad_norm_
@@ -35,6 +39,10 @@ from agentic_rl.grpo import (
 from agentic_rl.model import load_model, load_tokenizer
 from agentic_rl.rollout import rollout_batch
 from agentic_rl.task import build_problems, reward
+from agentic_rl.weight_sync import SharedWeightBuffer, build_layout, model_params
+from agentic_rl.worker import RolloutWorkerClient
+
+CHECKPOINT_NAME = "model.pt"  # file written into train.save_path / read from train.load_path
 
 
 def _to_device(batch: GRPOBatch, device: torch.device) -> GRPOBatch:
@@ -57,10 +65,14 @@ class OnlineTrainer:
         self.tokenizer = tokenizer
         self.device = torch.device(cfg.model.device)
 
-        # Train in `param_dtype` (fp32 master weights by default); the rollout
-        # samples from the same object, so one model is all we need.
+        # Train in `param_dtype` (fp32 master weights by default). The rollout
+        # happens in a separate worker process holding its own bf16 copy.
         model_cfg = replace(cfg.model, dtype=cfg.train.param_dtype)
         self.model = load_model(model_cfg)
+        if cfg.train.load_path:
+            path = Path(cfg.train.load_path) / CHECKPOINT_NAME
+            self.model.load_state_dict(torch.load(path, map_location="cpu"))
+            print(f"[train] loaded weights from {path}", flush=True)
         self.model.train()
         self.model.requires_grad_(True)
         self.model.config.use_cache = False
@@ -77,16 +89,27 @@ class OnlineTrainer:
         )
         self.problems = build_problems(cfg)
 
+        # Chapter 3: spawn the rollout worker and push the initial weights (v0).
+        self.weight_version = 0
+        self.layout = build_layout(self.model, dtype=cfg.model.dtype)
+        self.buffer = SharedWeightBuffer(self.layout)  # share_memory_ before spawn
+        self.client = RolloutWorkerClient(cfg, self.buffer)
+        ready = self.client.ready
+        if (
+            tuple(ready["param_names"]) != self.layout.names
+            or int(ready["num_params"]) != self.layout.total_numel
+        ):
+            raise RuntimeError("worker parameter layout differs from the trainer")
+        self._sync_weights()
+
     def step(self) -> None:
         """One online RL iteration: rollout -> loss -> backward -> optimiser step."""
         cfg = self.cfg
         group = cfg.rollout.group_size
 
-        # 1) Online rollout with the current weights (no grad).
-        self.model.eval()
-        with torch.no_grad():
-            prompts = [p.prompt for p in self.problems]
-            trajectories = rollout_batch(self.model, self.tokenizer, prompts, cfg)
+        # 1) Rollout in the worker process, at the version uploaded last step.
+        prompts = [p.prompt for p in self.problems]
+        trajectories = self.client.rollout(self.weight_version, prompts)
 
         # 2) Verifiable reward -> GRPO group advantages.
         rewards = [reward(self.problems[t.meta["prompt_index"]], t) for t in trajectories]
@@ -137,6 +160,30 @@ class OnlineTrainer:
         self.optimizer.step()
         self.optimizer.zero_grad(set_to_none=True)  # free grads before the next rollout
 
+        # 6) Publish the updated weights to the rollout worker.
+        self.weight_version += 1
+        self._sync_weights()
+
+    def _sync_weights(self) -> None:
+        """Pack fp32 weights into the shared buffer and push to the worker."""
+        self.buffer.pack(model_params(self.model))  # fp32 CUDA -> inference-dtype shared CPU
+        ack = self.client.update(self.weight_version)
+        if ack.get("version") != self.weight_version:
+            raise RuntimeError(f"weight sync version mismatch: {ack}")
+
+    def save(self, directory: str) -> None:
+        """Persist the fp32 master weights into ``<directory>/model.pt``."""
+        out = Path(directory)
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / CHECKPOINT_NAME
+        torch.save(self.model.state_dict(), path)
+        print(f"[save] wrote {path} ({path.stat().st_size / 2**30:.2f} GB)", flush=True)
+
+    def close(self) -> None:
+        client = getattr(self, "client", None)
+        if client is not None:
+            client.shutdown()
+
 
 def run_rollout(cfg: Config, tokenizer) -> None:
     """Part 1: rollout `cfg.rollout.prompts` and show the trajectories."""
@@ -145,6 +192,10 @@ def run_rollout(cfg: Config, tokenizer) -> None:
         print(f"device: {torch.cuda.get_device_name(0)}")
 
     model = load_model(cfg.model)
+    if cfg.train.load_path:
+        path = Path(cfg.train.load_path) / CHECKPOINT_NAME
+        model.load_state_dict(torch.load(path, map_location="cpu"))
+        print(f"loaded weights from {path}")
     print(f"parameters: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M")
 
     if torch.cuda.is_available():
@@ -188,8 +239,13 @@ def main(argv: list[str] | None = None) -> None:
 
     steps = args.steps if args.steps is not None else int(cfg.train.steps)
     trainer = OnlineTrainer(cfg, tokenizer)
-    for _ in range(steps):
-        trainer.step()
+    try:
+        for _ in range(steps):
+            trainer.step()
+        if cfg.train.save_path:
+            trainer.save(cfg.train.save_path)
+    finally:
+        trainer.close()
 
     print("done")
 

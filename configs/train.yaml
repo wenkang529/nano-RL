@@ -51,3 +51,10 @@ train:                              # 第二章/第三章
   bf16_autocast: true               # 前向/反向走 bf16 autocast，省显存
   gradient_checkpointing: true      # 反向重算激活，省显存
   steps: 1                          # 在线跑几个 mini-batch
+  save_path: outputs/checkpoints    # 目录：跑完写入其中的 model.pt；留空则跳过
+  load_path: ""                     # 目录：训练前/--rollout 前加载其中的 model.pt
+
+weight_sync:                        # 第三章：把训练权重同步给独立的 rollout 进程
+  rollout_device: cuda:0            # rollout/推理进程放在哪张卡；两卡分工可设 cuda:1（配合 CUDA_VISIBLE_DEVICES=0,1）
+  startup_timeout_sec: 300.0        # rollout 进程加载模型的上限
+  step_timeout_sec: 600.0           # 单次 rollout 的上限

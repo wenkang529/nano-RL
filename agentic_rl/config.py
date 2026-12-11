@@ -58,6 +58,17 @@ class TrainConfig:
     bf16_autocast: bool = True     # run the forward/backward under bf16 autocast
     gradient_checkpointing: bool = True  # trade compute for activation memory
     steps: int = 1                 # online mini-batches to run
+    save_path: str = ""            # directory to write model.pt into; empty = skip
+    load_path: str = ""            # directory containing model.pt to load; empty = skip
+
+
+@dataclass
+class WeightSyncConfig:
+    """Chapter 3: how updated weights travel to the separate rollout worker."""
+
+    rollout_device: str = "cuda:0"  # rollout/inference worker's device; "cuda:1" to split across GPUs
+    startup_timeout_sec: float = 300.0  # model load can be slow
+    step_timeout_sec: float = 600.0     # one rollout of group_size * prompts
 
 
 @dataclass
@@ -68,6 +79,7 @@ class Config:
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
     task: TaskConfig = field(default_factory=TaskConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
+    weight_sync: WeightSyncConfig = field(default_factory=WeightSyncConfig)
 
 
 _SECTIONS = {
@@ -76,6 +88,7 @@ _SECTIONS = {
     "rollout": RolloutConfig,
     "task": TaskConfig,
     "train": TrainConfig,
+    "weight_sync": WeightSyncConfig,
 }
 
 

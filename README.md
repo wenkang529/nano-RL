@@ -51,6 +51,9 @@ HF_ENDPOINT=https://hf-mirror.com \
 CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml --rollout
 
 # 4) 第二章：在线 RL 训练（reward → 优势 → loss → 反向传播 → 优化器更新）
-#    （单进程、在线、一个 mini-batch；--steps 可覆盖 config 里的步数）
-CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml
+# 5) 第三章：把训练拆成 trainer + rollout 两个进程，每步经共享内存同步权重，并支持存档/读档
+#    当前代码即第三章形态：--steps 覆盖步数，跑完存 outputs/checkpoints/model.pt
+CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml --steps 3
 ```
+
+> **第三章起，训练是「两个进程」**：trainer 持 fp32 主权重与优化器，spawn 一个独立的 rollout（推理）进程（精度取 `model.dtype`，通常 bf16）；每步把新权重经一块共享内存的扁平 buffer 同步过去，worker 应用后回 ack，trainer 收到 ack 才进入下一步（日志里看到 `[worker] applied vN`）。`--rollout` 仍是单进程采样；把 `train.load_path` 指向存档目录 `outputs/checkpoints`（内含 `model.pt`），就能加载训练后的权重来采样。想两卡分工：`CUDA_VISIBLE_DEVICES=0,1` + `weight_sync.rollout_device: cuda:1`。
