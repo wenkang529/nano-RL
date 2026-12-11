@@ -47,13 +47,25 @@ HF_ENDPOINT=https://hf-mirror.com \
   huggingface-cli download Qwen/Qwen3-0.6B --local-dir ../../models/Qwen3-0.6B
 #    或软链接已有权重：mkdir -p ../../models && ln -s /path/to/Qwen3-0.6B ../../models/Qwen3-0.6B
 
-# 3) 第一章：rollout 采样（只采样并打印轨迹，不训练）
+# 3) 采样并打印（默认多轮工具 Agent：可看 turns / tool_calls 与 <calc> 调用）
 CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml --rollout
 
-# 4) 第二章：在线 RL 训练（reward → 优势 → loss → 反向传播 → 优化器更新）
-# 5) 第三章：把训练拆成 trainer + rollout 两个进程，每步经共享内存同步权重，并支持存档/读档
-#    当前代码即第三章形态：--steps 覆盖步数，跑完存 outputs/checkpoints/model.pt
+# 4) 训练（默认：多轮工具 Agent；trainer + rollout 两进程、共享内存同步权重、跑完存档）
+#    --steps 覆盖步数，跑完存 outputs/checkpoints/model.pt
 CUDA_VISIBLE_DEVICES=0 python main.py --config configs/train.yaml --steps 3
 ```
 
 > **第三章起，训练是「两个进程」**：trainer 持 fp32 主权重与优化器，spawn 一个独立的 rollout（推理）进程（精度取 `model.dtype`，通常 bf16）；每步把新权重经一块共享内存的扁平 buffer 同步过去，worker 应用后回 ack，trainer 收到 ack 才进入下一步（日志里看到 `[worker] applied vN`）。`--rollout` 仍是单进程采样；把 `train.load_path` 指向存档目录 `outputs/checkpoints`（内含 `model.pt`），就能加载训练后的权重来采样。想两卡分工：`CUDA_VISIBLE_DEVICES=0,1` + `weight_sync.rollout_device: cuda:1`。
+>
+> **第四章起，默认是多轮工具 Agent**：rollout 先让模型写 `<calc>EXPRESSION</calc>`，把 `Calculator result: ...` 回灌，再继续（最多 `agent.max_turns` 轮）；只有模型自己生成的 token 进 loss，工具观察 mask=0。想回到前三章的单轮行为，把 `agent.enabled: false`。
+
+## 指标与绘图
+
+训练每步把指标追加到 `train.metrics_path`（**目录**，默认 `outputs/metrics`，其中写入 `metrics.jsonl`；JSONL，每行一个 step），字段含 `reward_mean / adv_absmean / loss / tool_rate / mean_turns / num_tokens / elapsed_sec / weight_version`。画曲线：
+
+```bash
+pip install matplotlib          # 仅绘图需要（核心训练不依赖）
+python scripts/plot_metrics.py outputs/metrics/metrics.jsonl outputs/metrics.png
+```
+
+想关闭写盘，把 `train.metrics_path` 留空即可。JSONL 也能直接 `pandas.read_json(path, lines=True)` 读来自己分析。

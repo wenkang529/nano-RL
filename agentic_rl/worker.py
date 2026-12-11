@@ -2,7 +2,7 @@
 
 Protocol (plain dicts over spawn queues):
     trainer -> worker: {"type": "update", "version"}
-                       {"type": "rollout", "version", "prompts"}
+                       {"type": "rollout", "version", "prompts", "system_prompt"}
                        {"type": "shutdown"}
     worker -> trainer: {"type": "ready", "pid", "device", "num_params", "param_names"}
                        {"type": "update_ack", "version"}
@@ -26,7 +26,7 @@ import torch.multiprocessing as mp
 
 from agentic_rl.config import Config, set_seed
 from agentic_rl.model import load_model, load_tokenizer
-from agentic_rl.rollout import rollout_batch
+from agentic_rl.rollout import rollout_batch, rollout_batch_multi_turn
 from agentic_rl.weight_sync import SharedWeightBuffer, model_params
 
 
@@ -87,7 +87,16 @@ def rollout_worker_main(cfg, command_queue, result_queue, buffer) -> None:
                         f"version mismatch: worker at v{version}, "
                         f"rollout requested v{requested}"
                     )
-                trajectories = rollout_batch(model, tokenizer, command["prompts"], cfg)
+                if cfg.agent.enabled:
+                    trajectories = rollout_batch_multi_turn(
+                        model,
+                        tokenizer,
+                        command["prompts"],
+                        cfg,
+                        system_prompt=command.get("system_prompt"),
+                    )
+                else:
+                    trajectories = rollout_batch(model, tokenizer, command["prompts"], cfg)
                 result_queue.put(
                     {"type": "rollouts", "version": version, "trajectories": trajectories}
                 )
@@ -147,8 +156,15 @@ class RolloutWorkerClient:
         self.command_queue.put({"type": "update", "version": version})
         return self._recv(self.cfg.weight_sync.step_timeout_sec)
 
-    def rollout(self, version: int, prompts: list[str]) -> list:
-        self.command_queue.put({"type": "rollout", "version": version, "prompts": prompts})
+    def rollout(self, version: int, prompts: list[str], system_prompt: str | None = None) -> list:
+        self.command_queue.put(
+            {
+                "type": "rollout",
+                "version": version,
+                "prompts": prompts,
+                "system_prompt": system_prompt,
+            }
+        )
         return self._recv(self.cfg.weight_sync.step_timeout_sec)["trajectories"]
 
     def shutdown(self) -> None:

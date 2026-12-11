@@ -1,6 +1,6 @@
-# nano-rl 唯一配置：三章共用同一份，各入口只读自己用得到的 section。
-#   python main.py        --config configs/train.yaml         # 第二/三章：reward → 优势 → loss → 更新
-#   python main.py        --config configs/train.yaml --rollout  # 第一章：rollout 采样
+# nano-rl 唯一配置：四章共用同一份，各入口只读自己用得到的 section。
+#   python main.py        --config configs/train.yaml            # 训练：默认多轮工具 Agent（reward → 优势 → loss → 更新 → 权重同步）
+#   python main.py        --config configs/train.yaml --rollout  # 采样并打印（默认多轮，可看 <calc> 工具调用）
 seed: 42
 
 model:
@@ -17,28 +17,24 @@ sampling:
   greedy: false
 
 rollout:
-  group_size: 8                     # 每组采样条数（第二章/第三章用它算优势）
+  group_size: 4                     # 每组采样条数（多轮 + 两进程同卡，4 条单卡更稳）
   enable_thinking: false
   include_eos_in_loss: true
-  max_prompt_length: 2048
-  prompts:                          # 仅 --rollout（第一章）用；训练模式改用下面的 task.puzzles
-    - "What is 17 * 24? Answer with the number only."
-    - "What is (12 + 9) * 3? Answer with the number only."
-    - "I have 5 apples, eat 2, then buy 3 more. How many apples do I have now?"
-    - "Which is larger: 2**10 or 10**3? Answer with the larger expression only."
+  max_prompt_length: 1024           # < agent.max_sequence_length，给多轮留出空间
 
-task:                               # 第二章/第三章：countdown 任务
+agent:                              # 第四章：多轮工具调用（默认开启）
+  enabled: true
+  max_turns: 3                      # 最多几轮 assistant（含工具回灌）
+  max_new_tokens_per_turn: 48       # 每轮生成上限
+  max_sequence_length: 768          # 单条轨迹总长上限（>= rollout.max_prompt_length）
+  tools: [calculator]               # 可用工具：<calc>EXPRESSION</calc>
+
+task:                               # countdown：给几个数 + 一个 target，用 + - * / 凑出 target
   name: countdown
-  target: 24
   num_numbers: 3
   max_number: 9
-  puzzles:                          # 固定题，保证演示可复现
-    - [9, 3, 2]                     # (9 + 3) * 2
-    - [7, 5, 2]                     # (5 + 7) * 2
-    - [6, 9, 2]                     # 6 + 9 * 2
-    - [6, 6, 2]                     # (6 + 6) * 2
-    - [6, 6, 3]                     # 6 + 6 * 3
-    - [4, 8, 8]                     # 4 * 8 - 8
+  count: 8                          # puzzles 为空时，每步生成的题数（每步重新采，避免背题）
+  puzzles: []                       # 留空 => 每步重新生成可解题；填 {numbers, target} 则用固定题
 
 train:                              # 第二章/第三章
   advantage_eps: 1.0e-6
@@ -53,6 +49,7 @@ train:                              # 第二章/第三章
   steps: 1                          # 在线跑几个 mini-batch
   save_path: outputs/checkpoints    # 目录：跑完写入其中的 model.pt；留空则跳过
   load_path: ""                     # 目录：训练前/--rollout 前加载其中的 model.pt
+  metrics_path: outputs/metrics     # 目录：每步指标写入其中的 metrics.jsonl（可绘图）；留空则关闭
 
 weight_sync:                        # 第三章：把训练权重同步给独立的 rollout 进程
   rollout_device: cuda:0            # rollout/推理进程放在哪张卡；两卡分工可设 cuda:1（配合 CUDA_VISIBLE_DEVICES=0,1）

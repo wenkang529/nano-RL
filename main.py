@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -37,12 +38,13 @@ from agentic_rl.grpo import (
     select_loss_positions,
 )
 from agentic_rl.model import load_model, load_tokenizer
-from agentic_rl.rollout import rollout_batch
-from agentic_rl.task import build_problems, reward
+from agentic_rl.rollout import rollout_batch, rollout_batch_multi_turn
+from agentic_rl.task import SYSTEM_PROMPT, build_problems, reward
 from agentic_rl.weight_sync import SharedWeightBuffer, build_layout, model_params
 from agentic_rl.worker import RolloutWorkerClient
 
 CHECKPOINT_NAME = "model.pt"  # file written into train.save_path / read from train.load_path
+METRICS_NAME = "metrics.jsonl"  # file written into train.metrics_path
 
 
 def _to_device(batch: GRPOBatch, device: torch.device) -> GRPOBatch:
@@ -88,6 +90,15 @@ class OnlineTrainer:
             weight_decay=float(cfg.train.weight_decay),
         )
         self.problems = build_problems(cfg)
+        self.system_prompt = SYSTEM_PROMPT if cfg.agent.enabled else None
+
+        # Per-step metrics: append one JSON object per step to <metrics_path>/metrics.jsonl.
+        self._step_index = 0
+        self._metrics_fp = None
+        if cfg.train.metrics_path:
+            metrics_dir = Path(cfg.train.metrics_path)
+            metrics_dir.mkdir(parents=True, exist_ok=True)
+            self._metrics_fp = open(metrics_dir / METRICS_NAME, "a", encoding="utf-8")
 
         # Chapter 3: spawn the rollout worker and push the initial weights (v0).
         self.weight_version = 0
@@ -106,10 +117,17 @@ class OnlineTrainer:
         """One online RL iteration: rollout -> loss -> backward -> optimiser step."""
         cfg = self.cfg
         group = cfg.rollout.group_size
+        step_index = self._step_index
+        self._step_index += 1
+        started = time.perf_counter()
+
+        # Fresh solvable problems each step (only when no curated puzzles are given).
+        if not cfg.task.puzzles:
+            self.problems = build_problems(cfg, seed=cfg.seed + 1_000_003 * (step_index + 1))
 
         # 1) Rollout in the worker process, at the version uploaded last step.
         prompts = [p.prompt for p in self.problems]
-        trajectories = self.client.rollout(self.weight_version, prompts)
+        trajectories = self.client.rollout(self.weight_version, prompts, self.system_prompt)
 
         # 2) Verifiable reward -> GRPO group advantages.
         rewards = [reward(self.problems[t.meta["prompt_index"]], t) for t in trajectories]
@@ -164,6 +182,23 @@ class OnlineTrainer:
         self.weight_version += 1
         self._sync_weights()
 
+        # 7) Append one JSON line of per-step metrics (for plotting) if configured.
+        if self._metrics_fp is not None:
+            n = len(trajectories)
+            record = {
+                "step": step_index,
+                "reward_mean": sum(rewards) / n,
+                "adv_absmean": float(advantages.detach().abs().mean()),
+                "loss": float(loss.detach()),
+                "tool_rate": sum(1 for t in trajectories if t.meta.get("tool_calls", 0) > 0) / n,
+                "mean_turns": sum(t.meta.get("turns", 1) for t in trajectories) / n,
+                "num_tokens": int(selection.num_tokens),
+                "elapsed_sec": round(time.perf_counter() - started, 3),
+                "weight_version": self.weight_version,
+            }
+            self._metrics_fp.write(json.dumps(record) + "\n")
+            self._metrics_fp.flush()
+
     def _sync_weights(self) -> None:
         """Pack fp32 weights into the shared buffer and push to the worker."""
         self.buffer.pack(model_params(self.model))  # fp32 CUDA -> inference-dtype shared CPU
@@ -180,13 +215,16 @@ class OnlineTrainer:
         print(f"[save] wrote {path} ({path.stat().st_size / 2**30:.2f} GB)", flush=True)
 
     def close(self) -> None:
+        if getattr(self, "_metrics_fp", None) is not None:
+            self._metrics_fp.close()
+            self._metrics_fp = None
         client = getattr(self, "client", None)
         if client is not None:
             client.shutdown()
 
 
 def run_rollout(cfg: Config, tokenizer) -> None:
-    """Part 1: rollout `cfg.rollout.prompts` and show the trajectories."""
+    """Rollout the countdown task's problems and show the trajectories."""
     print(f"torch {torch.__version__} | cuda available: {torch.cuda.is_available()}")
     if torch.cuda.is_available():
         print(f"device: {torch.cuda.get_device_name(0)}")
@@ -200,8 +238,15 @@ def run_rollout(cfg: Config, tokenizer) -> None:
 
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
+    system_prompt = SYSTEM_PROMPT if cfg.agent.enabled else None
+    prompts = [p.prompt for p in build_problems(cfg)]
     start = time.perf_counter()
-    trajectories = rollout_batch(model, tokenizer, cfg.rollout.prompts, cfg)
+    if cfg.agent.enabled:
+        trajectories = rollout_batch_multi_turn(
+            model, tokenizer, prompts, cfg, system_prompt=system_prompt
+        )
+    else:
+        trajectories = rollout_batch(model, tokenizer, prompts, cfg)
     elapsed = time.perf_counter() - start
 
     num_tokens = sum(len(t.response_ids) for t in trajectories)
@@ -219,6 +264,12 @@ def run_rollout(cfg: Config, tokenizer) -> None:
             f"traj {idx} | prompt {traj.meta['prompt_index']} sample {traj.meta['group_index']}"
             f" | {traj.meta['finish_reason']} | mean logp {traj.mean_logprob:+.3f}"
         )
+        if cfg.agent.enabled:
+            print(
+                f"turns={traj.meta.get('turns')} tool_calls={traj.meta.get('tool_calls')}"
+                f" exprs={traj.meta.get('tool_expressions')}"
+            )
+            print(f"final: {traj.meta.get('final_text')!r}")
         print(f"response: {traj.response_text!r}")
         print(f"loss mask: {''.join(str(m) for m in traj.loss_mask)}")
 

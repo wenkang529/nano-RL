@@ -195,40 +195,48 @@ def solve(numbers: Sequence[int], target: float) -> Optional[str]:
     return search(items)
 
 
-def _random_solvable(rng: random.Random, num_numbers: int, max_number: int, target: int):
-    goal = Fraction(str(target))
-    for _ in range(20000):
-        numbers = [rng.randint(1, max_number) for _ in range(num_numbers)]
-        value, hint = _combine([Fraction(n) for n in numbers], [str(n) for n in numbers], rng)
-        if value == goal:
-            return numbers, hint
-    raise RuntimeError(
-        f"could not sample a solvable {num_numbers}-number puzzle for target {target}; "
-        "try a larger max_number"
-    )
+def _random_problem(rng: random.Random, num_numbers: int, max_number: int):
+    """A solvable ``(numbers, target, hint)``; the target is one random combination's value."""
+    numbers = [rng.randint(1, max_number) for _ in range(num_numbers)]
+    value, hint = _combine([Fraction(n) for n in numbers], [str(n) for n in numbers], rng)
+    if value.denominator != 1 or value <= 0:
+        return None
+    return numbers, int(value), hint
 
 
-def build_problems(cfg: Config, count: int = 8) -> List[CountdownProblem]:
-    """Curated puzzles from config, or freshly sampled solvable ones."""
+def build_problems(cfg: Config, count: int | None = None, seed: int | None = None) -> List[CountdownProblem]:
+    """Curated ``{numbers, target}`` problems, or freshly generated solvable ones.
+
+    Each problem is a set of numbers plus a target to reach with + - * /. When
+    ``puzzles`` is empty, ``task.count`` solvable problems are generated (each
+    target derived from a random combination, so it is solvable by construction).
+    Pass ``seed`` to draw a different batch (the trainer advances it every step).
+    """
     task = cfg.task
-    target = int(task.target)
 
     if task.puzzles:
         problems: List[CountdownProblem] = []
-        for pid, numbers in enumerate(task.puzzles):
-            nums = [int(n) for n in numbers]
+        for pid, entry in enumerate(task.puzzles):
+            if not isinstance(entry, dict) or "numbers" not in entry or "target" not in entry:
+                raise ValueError('each puzzle must be {"numbers": [...], "target": T}')
+            nums = [int(n) for n in entry["numbers"]]
+            target = int(entry["target"])
             hint = solve(nums, target) or "<unsolvable>"
             problems.append(
                 CountdownProblem(pid, nums, target, _prompt(nums, target), hint)
             )
         return problems
 
-    rng = random.Random(cfg.seed + 7919)
-    seen: Set[tuple[int, ...]] = set()
+    total = task.count if count is None else count
+    rng = random.Random((cfg.seed + 7919) if seed is None else seed)
+    seen: Set[tuple] = set()
     problems = []
-    while len(problems) < count:
-        numbers, hint = _random_solvable(rng, task.num_numbers, task.max_number, target)
-        key = tuple(sorted(numbers))
+    while len(problems) < total:
+        got = _random_problem(rng, task.num_numbers, task.max_number)
+        if got is None:
+            continue
+        numbers, target, hint = got
+        key = (tuple(sorted(numbers)), target)
         if key in seen:
             continue
         seen.add(key)
@@ -238,6 +246,19 @@ def build_problems(cfg: Config, count: int = 8) -> List[CountdownProblem]:
     return problems
 
 
+SYSTEM_PROMPT = (
+    "You are solving the countdown game. Use the given numbers exactly once each, "
+    "with + - * / and parentheses, to reach the target. You may verify subexpressions "
+    "with <calc>EXPRESSION</calc>. When you have a valid expression, end with a line: "
+    "Answer: EXPRESSION."
+)
+
+
 def reward(problem: CountdownProblem, trajectory) -> float:
-    """Verifiable reward: 1.0 for a correct expression, else 0.0."""
-    return 1.0 if judge(trajectory.response_text, problem.numbers, problem.target) else 0.0
+    """Verifiable reward: 1.0 for a correct expression, else 0.0.
+
+    Multi-turn: judge only the last assistant message (``meta['final_text']``),
+    so tool observations never reach the judge.
+    """
+    text = trajectory.meta.get("final_text") or trajectory.response_text
+    return 1.0 if judge(text, problem.numbers, problem.target) else 0.0

@@ -32,17 +32,27 @@ class RolloutConfig:
     enable_thinking: bool = False
     include_eos_in_loss: bool = True
     max_prompt_length: int = 2048
-    prompts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class AgentConfig:
+    """Chapter 4: multi-turn tool-using rollout (default on)."""
+
+    enabled: bool = True
+    max_turns: int = 3
+    max_new_tokens_per_turn: int = 64
+    max_sequence_length: int = 1024
+    tools: list[str] = field(default_factory=lambda: ["calculator"])
 
 
 @dataclass
 class TaskConfig:
     name: str = "countdown"
-    target: int = 24
     num_numbers: int = 3
     max_number: int = 9
-    # Optional hand-picked puzzles, each a list of integers. Empty means generate.
-    puzzles: list[list[int]] = field(default_factory=list)
+    count: int = 8        # how many solvable problems to generate when `puzzles` is empty
+    # Hand-picked problems, each {"numbers": [...], "target": T}. Empty => generate.
+    puzzles: list = field(default_factory=list)
 
 
 @dataclass
@@ -60,6 +70,7 @@ class TrainConfig:
     steps: int = 1                 # online mini-batches to run
     save_path: str = ""            # directory to write model.pt into; empty = skip
     load_path: str = ""            # directory containing model.pt to load; empty = skip
+    metrics_path: str = ""         # directory to write metrics.jsonl into; empty = off
 
 
 @dataclass
@@ -77,6 +88,7 @@ class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     sampling: SamplingConfig = field(default_factory=SamplingConfig)
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
     task: TaskConfig = field(default_factory=TaskConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     weight_sync: WeightSyncConfig = field(default_factory=WeightSyncConfig)
@@ -86,6 +98,7 @@ _SECTIONS = {
     "model": ModelConfig,
     "sampling": SamplingConfig,
     "rollout": RolloutConfig,
+    "agent": AgentConfig,
     "task": TaskConfig,
     "train": TrainConfig,
     "weight_sync": WeightSyncConfig,
