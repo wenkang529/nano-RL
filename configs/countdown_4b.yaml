@@ -1,0 +1,63 @@
+# 第二系列：Qwen3.5-4B 4 卡全参 RL（4 数 countdown，草稿 + 最后一行 Answer）
+# torchrun --standalone --nproc_per_node=4 train_dist.py --config configs/countdown_4b.yaml
+seed: 42
+
+model:
+  name_or_path: ../../models/Qwen3.5-4B
+  dtype: bfloat16
+  device: cuda
+  attn_implementation: sdpa
+
+sampling:
+  max_new_tokens: 1536      # 草稿 + Answer 总预算
+  temperature: 1.0
+  top_p: 1.0
+  top_k: 0
+  greedy: false
+
+rollout:
+  group_size: 4
+  enable_thinking: false
+  include_eos_in_loss: true
+  max_prompt_length: 512
+
+agent:
+  enabled: false
+
+task:
+  name: countdown
+  num_numbers: 4
+  max_number: 9
+  count: 4                  # 每步重新生成 4 题，每题 group_size 条
+  puzzles: []
+  allow_reasoning: true     # 允许短草稿，reward 只判最后一行 Answer:
+
+train:
+  advantage_eps: 1.0e-6
+  max_seq_len: 1664
+  logits_chunk_tokens: 64
+  lr: 5.0e-7
+  weight_decay: 0.0
+  grad_clip: 1.0
+  param_dtype: float32
+  bf16_autocast: true
+  gradient_checkpointing: true
+  micro_batch_trajs: 1      # 每卡轨迹逐条做微批次梯度累积，控显存
+  steps: 200
+  save_path: outputs/countdown_4b/checkpoints
+  load_path: ""
+  save_every: 20
+  metrics_path: outputs/countdown_4b/metrics
+
+eval:
+  enabled: true
+  count: 64                 # 固定 held-out 题集
+  seed: 20261215
+  every: 10
+  group_size: 4
+  greedy: false
+  temperature: 0.7
+
+dist:
+  cpu_offload: true         # FSDP2 参数/梯度/Adam 状态放 CPU
+  rollout_model_cpu_offload: true  # bf16 rollout 副本训练时放 CPU，释放 ~9GB/卡
